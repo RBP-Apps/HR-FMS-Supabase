@@ -107,7 +107,8 @@ export function calcSalary(grossSalary, attendance, edits = {}, month, year, emp
   const epfDed         = isPfProvided ? numOr(edits.epfDed, autoEpfDed) : 0;
 
   // If company does not provide ESIC, deduction is strictly 0
-  const autoEsicDed    = isEsicProvided ? grossEarned * 0.0075 : 0;
+  // const autoEsicDed    = isEsicProvided ? grossEarned * 0.0075 : 0;
+  const autoEsicDed    = isEsicProvided ? basicEarned * 0.0075 : 0;
   const esicDed        = isEsicProvided ? numOr(edits.esicDed, autoEsicDed) : 0;
 
   const advance        = Number(edits.advance        ?? 0);
@@ -137,7 +138,8 @@ export function calcSalary(grossSalary, attendance, edits = {}, month, year, emp
   const autoEmployerEPF  = isPfProvided ? basicEarned * 0.13 : 0;
   const employerEPF      = isPfProvided ? numOr(edits.employerEPF, autoEmployerEPF) : 0;
 
-  const autoEmployerESIC = isEsicProvided ? grossEarned * 0.0325 : 0;
+  // const autoEmployerESIC = isEsicProvided ? grossEarned * 0.0325 : 0;
+  const autoEmployerESIC = isEsicProvided ? basicEarned * 0.0325 : 0;
   // If edits.employerESIC matches the legacy basicEarned * 3.25% calculation, discard the stale override
   const isLegacyBasicEsic = edits.employerESIC !== undefined &&
     Math.abs(Number(edits.employerESIC) - (basicEarned * 0.0325)) <= 1.01 &&
