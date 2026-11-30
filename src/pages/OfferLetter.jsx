@@ -533,42 +533,80 @@ const OfferLetter = () => {
   };
 
   // Calculate Probation End Date
-  useEffect(() => {
-    if (formData.joiningDate && formData.probationPeriod) {
-      const joiningDate = new Date(formData.joiningDate);
-      let monthsToAdd = 0;
+  // Expected Logic:
+  // - 3 Months = One day before completion of 3 months
+  // - 6 Months = One day before completion of 6 months
+  // - 1 Year = One day before completion of 1 year
+  // - None = Keep Probation End Date blank ("")
+  const calculateProbationEndDate = (joiningDateStr, probationPeriod) => {
+    if (!joiningDateStr || !probationPeriod || probationPeriod === "None") {
+      return "";
+    }
 
-      switch (formData.probationPeriod) {
-        case "3 Months":
-          monthsToAdd = 3;
-          break;
-        case "6 Months":
-          monthsToAdd = 6;
-          break;
-        case "1 Year":
-          monthsToAdd = 12;
-          break;
-        case "None":
-          monthsToAdd = 0;
-          break;
-        default:
-          monthsToAdd = 6;
-      }
+    let monthsToAdd = 0;
+    switch (probationPeriod) {
+      case "3 Months":
+        monthsToAdd = 3;
+        break;
+      case "6 Months":
+        monthsToAdd = 6;
+        break;
+      case "1 Year":
+        monthsToAdd = 12;
+        break;
+      default:
+        return "";
+    }
 
-      if (monthsToAdd > 0) {
-        const endDate = new Date(joiningDate);
-        endDate.setMonth(endDate.getMonth() + monthsToAdd);
-        setFormData(prev => ({
-          ...prev,
-          probationEndDate: endDate.toISOString().split("T")[0]
-        }));
-      } else {
-        setFormData(prev => ({
-          ...prev,
-          probationEndDate: "No probation period"
-        }));
+    // Parse joining date safely without timezone offset issues
+    // Handles YYYY-MM-DD and DD-MM-YYYY
+    let y, m, d;
+    const parts = String(joiningDateStr).trim().split("-");
+    if (parts.length === 3) {
+      if (parts[0].length === 4) {
+        y = parseInt(parts[0], 10);
+        m = parseInt(parts[1], 10);
+        d = parseInt(parts[2], 10);
+      } else if (parts[2].length === 4) {
+        d = parseInt(parts[0], 10);
+        m = parseInt(parts[1], 10);
+        y = parseInt(parts[2], 10);
       }
     }
+
+    if (!y || !m || !d || isNaN(y) || isNaN(m) || isNaN(d)) {
+      return "";
+    }
+
+    // Target month in 0-indexed form
+    const targetMonthIndex = (m - 1) + monthsToAdd;
+    const targetYear = y + Math.floor(targetMonthIndex / 12);
+    const targetMonth = targetMonthIndex % 12; // 0 to 11
+
+    // Days in target month (day 0 of targetMonth + 1 gives last day of targetMonth)
+    const daysInTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+    const targetDay = Math.min(d, daysInTargetMonth);
+
+    // Target completion date, then subtract 1 day (one day before completion)
+    const endDate = new Date(targetYear, targetMonth, targetDay);
+    endDate.setDate(endDate.getDate() - 1);
+
+    const resYear = endDate.getFullYear();
+    const resMonth = String(endDate.getMonth() + 1).padStart(2, "0");
+    const resDay = String(endDate.getDate()).padStart(2, "0");
+
+    return `${resYear}-${resMonth}-${resDay}`;
+  };
+
+  useEffect(() => {
+    const calculatedDate = calculateProbationEndDate(formData.joiningDate, formData.probationPeriod);
+    setFormData((prev) => {
+      if (prev.probationEndDate === calculatedDate) return prev;
+      return {
+        ...prev,
+        probationEndDate: calculatedDate,
+      };
+    });
   }, [formData.joiningDate, formData.probationPeriod]);
 
   // Handlers
@@ -636,7 +674,7 @@ const OfferLetter = () => {
         joining_date: formData.joiningDate,
         work_location: formData.placeOfPosting,
         probation_period: formData.probationPeriod,
-        probation_end_date: formData.probationEndDate,
+        probation_end_date: formData.probationEndDate || null,
         reporting_manager: formData.reportingTo,
         notice_period: formData.noticePeriod,
         working_hours: formData.workingHours,

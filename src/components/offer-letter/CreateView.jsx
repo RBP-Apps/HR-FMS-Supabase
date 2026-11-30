@@ -361,7 +361,11 @@ const CreateView = ({
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-455 mb-1.5">Probation End Date</label>
                   <input
                     type="text"
-                    value={formData.probationEndDate}
+                    value={
+                      formData.probationEndDate && formData.probationEndDate.includes("-") && formData.probationEndDate.split("-")[0].length === 4
+                        ? `${formData.probationEndDate.split("-")[2]}-${formData.probationEndDate.split("-")[1]}-${formData.probationEndDate.split("-")[0]}`
+                        : (formData.probationEndDate || "")
+                    }
                     disabled
                     className="w-full px-4 py-2.5 bg-slate-105 border border-slate-200 rounded-xl cursor-not-allowed text-slate-500 font-semibold"
                   />

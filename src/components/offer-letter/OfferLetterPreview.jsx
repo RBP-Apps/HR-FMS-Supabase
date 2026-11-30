@@ -2,11 +2,18 @@ import React from "react";
 
 const OfferLetterPreview = ({ formData }) => {
   const formatDate = (dateString) => {
-  if (!dateString) return "";
+    if (!dateString || dateString === "-") return dateString || "";
 
-  const [year, month, day] = dateString.split("-");
-  return `${day}-${month}-${year}`;
-};
+    const parts = dateString.split("-");
+    if (parts.length === 3) {
+      if (parts[0].length === 4) {
+        // YYYY-MM-DD -> DD-MM-YYYY
+        return `${parts[2]}-${parts[1]}-${parts[0]}`;
+      }
+      return dateString;
+    }
+    return dateString;
+  };
 
 
 
