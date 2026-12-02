@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import supabase from "../../utils/supabase";
+import { calculateCLBalanceFromLedger } from "../../utils/attendanceHelpers";
 
 export default function LeaveLedgerDashboard({
   filtered,
@@ -52,6 +53,22 @@ export default function LeaveLedgerDashboard({
     try {
       setIsUpdating(true);
       const isCredit = editForm.transaction_type === "CREDIT";
+
+      if (!isCredit && editForm.leave_type === "CL") {
+        const [yStr, mStr] = (editForm.ledger_date || "").split("-");
+        const yVal = parseInt(yStr, 10);
+        const mVal = parseInt(mStr, 10);
+        if (yVal && mVal) {
+          const empLedgerRows = leaveLedger.filter(r => String(r.employee_id) === String(editForm.employee_id));
+          const { remainingCL } = calculateCLBalanceFromLedger(empLedgerRows, yVal, mVal, editingTransaction.id);
+          if (Number(editForm.amount) > remainingCL) {
+            alert(`Insufficient CL balance! Available CL: ${remainingCL}. Cannot debit ${editForm.amount} CL.`);
+            setIsUpdating(false);
+            return;
+          }
+        }
+      }
+
       const { error } = await supabase
         .from("leave_ledger")
         .update({

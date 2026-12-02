@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Search, X, Check, Clock, Calendar, Plus, Paperclip, Send, UserCheck, UserX, Filter } from 'lucide-react';
 import toast from 'react-hot-toast';
 import supabase from '../utils/supabase';
+import { calculateCLBalanceFromLedger } from '../utils/attendanceHelpers';
 import { Tabs, Table, Button, Input, Space, Tag, Pagination, Select, Badge } from 'antd';
 import {
   CheckCircleOutlined,
@@ -347,14 +348,18 @@ const ApprovalManagement = () => {
         updateData.to_date = editableDates.to;
       }
 
-      const { error: updateError } = await supabase
-        .from('emp_leaving_holiday')
-        .update(updateData)
-        .eq('id', selectedRow.serialNo);
+      // Check employee CL balance BEFORE approving leave
+      let resolvedEmpData = null;
+      const daysNum = Number(calculateDays(fromDate, toDate) || 1);
+      const normalizedFromDate = (() => {
+        const raw = (fromDate || new Date().toISOString().split('T')[0]).toString().trim();
+        if (raw.includes('/')) {
+          const [d, m, y] = raw.split('/');
+          return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        }
+        return raw.split('T')[0];
+      })();
 
-      if (updateError) throw updateError;
-
-      // Connect with leave ledger: Insert a DEBIT entry on approval
       if (action === 'accept') {
         const { data: empData, error: empError } = await supabase
           .from('joining')
@@ -363,25 +368,53 @@ const ApprovalManagement = () => {
           .maybeSingle();
 
         if (empError) throw empError;
+        resolvedEmpData = empData;
 
         if (empData) {
-          const daysNum = calculateDays(fromDate, toDate);
-          let leaveAbbr = 'CL';
-
-          const { error: ledgerError } = await supabase
+          const [yStr, mStr] = normalizedFromDate.split('-');
+          const { data: empLedger, error: ledErr } = await supabase
             .from('leave_ledger')
-            .insert({
-              employee_id: empData.id,
-              ledger_date: fromDate || new Date().toISOString().split('T')[0],
-              leave_type: leaveAbbr,
-              transaction_type: 'DEBIT',
-              earned: 0,
-              used: Number(daysNum || 1),
-              remarks: `Approved Leave: ${selectedRow.leaveType} from ${formatDate(fromDate)} to ${formatDate(toDate)} (Request ID: ${selectedRow.serialNo})`
-            });
+            .select('*')
+            .eq('employee_id', empData.id);
+          if (ledErr && !ledErr.message?.includes('does not exist')) throw ledErr;
 
-          if (ledgerError) throw ledgerError;
+          const { remainingCL } = calculateCLBalanceFromLedger(
+            empLedger || [],
+            parseInt(yStr, 10) || new Date().getFullYear(),
+            parseInt(mStr, 10) || (new Date().getMonth() + 1)
+          );
+
+          if (daysNum > remainingCL) {
+            toast.error(`Insufficient CL balance! Available CL: ${remainingCL}, Requested: ${daysNum} day(s).`);
+            return;
+          }
         }
+      }
+
+      const { error: updateError } = await supabase
+        .from('emp_leaving_holiday')
+        .update(updateData)
+        .eq('id', selectedRow.serialNo);
+
+      if (updateError) throw updateError;
+
+      // Connect with leave ledger: Insert a DEBIT entry on approval
+      if (action === 'accept' && resolvedEmpData) {
+        const leaveAbbr = 'CL';
+
+        const { error: ledgerError } = await supabase
+          .from('leave_ledger')
+          .insert({
+            employee_id: resolvedEmpData.id,
+            ledger_date: normalizedFromDate,
+            leave_type: leaveAbbr,
+            transaction_type: 'DEBIT',
+            earned: 0,
+            used: daysNum,
+            remarks: `Approved Leave: ${selectedRow.leaveType} from ${formatDate(fromDate)} to ${formatDate(toDate)} (Request ID: ${selectedRow.serialNo})`
+          });
+
+        if (ledgerError) throw ledgerError;
       }
 
       toast.success(`Leave ${action === 'accept' ? 'approved' : 'rejected'} for ${selectedRow.employeeName || 'employee'}`);
@@ -521,14 +554,23 @@ const ApprovalManagement = () => {
 
       const { data: ledgerEntries, error: ledgerError } = await supabase
         .from('leave_ledger')
-        .select('remarks')
-        .eq('transaction_type', 'DEBIT');
+        .select('*');
 
       if (ledgerError && !ledgerError.message?.includes("does not exist")) {
         throw ledgerError;
       }
 
-      const existingRemarks = (ledgerEntries || []).map(entry => entry.remarks || '');
+      const existingRemarks = (ledgerEntries || [])
+        .filter(entry => entry.transaction_type === 'DEBIT')
+        .map(entry => entry.remarks || '');
+
+      const ledgerByEmp = {};
+      (ledgerEntries || []).forEach(entry => {
+        if (!entry.employee_id) return;
+        const k = String(entry.employee_id);
+        if (!ledgerByEmp[k]) ledgerByEmp[k] = [];
+        ledgerByEmp[k].push({ ...entry });
+      });
 
       const { data: employeesData, error: empError } = await supabase
         .from('joining')
@@ -552,17 +594,30 @@ const ApprovalManagement = () => {
         if (!alreadyExists) {
           const numericEmpId = empMap[leave.employee_id];
           if (numericEmpId) {
-            let leaveAbbr = 'CL';
+            const ledgerDate = leave.from_date || new Date().toISOString().split('T')[0];
+            const [yStr, mStr] = ledgerDate.split('-');
+            const empRows = ledgerByEmp[String(numericEmpId)] || [];
+            const { remainingCL } = calculateCLBalanceFromLedger(
+              empRows,
+              parseInt(yStr, 10) || new Date().getFullYear(),
+              parseInt(mStr, 10) || (new Date().getMonth() + 1)
+            );
+            const requestedDays = Number(leave.total_days || 1);
+            const debitDays = Math.min(requestedDays, remainingCL);
+            if (debitDays <= 0) continue;
 
-            missingEntries.push({
+            const newEntry = {
               employee_id: numericEmpId,
-              ledger_date: leave.from_date || new Date().toISOString().split('T')[0],
-              leave_type: leaveAbbr,
+              ledger_date: ledgerDate,
+              leave_type: 'CL',
               transaction_type: 'DEBIT',
               earned: 0,
-              used: Number(leave.total_days || 1),
+              used: debitDays,
               remarks: `Approved Leave: ${leave.leave_category} from ${formatDate(leave.from_date)} to ${formatDate(leave.to_date)} ${expectedRemarkMarker}`
-            });
+            };
+            missingEntries.push(newEntry);
+            if (!ledgerByEmp[String(numericEmpId)]) ledgerByEmp[String(numericEmpId)] = [];
+            ledgerByEmp[String(numericEmpId)].push(newEntry);
           }
         }
       }

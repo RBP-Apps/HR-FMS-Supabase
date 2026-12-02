@@ -8,7 +8,7 @@ import PayrollFilters from './payroll/PayrollFilters';
 import PayrollTable from './payroll/PayrollTable';
 import PayrollEditModal from './payroll/PayrollEditModal';
 import PayslipModal from './payroll/PayslipModal';
-import { parseTimeToMinutes, isLateApproved, calcSummary, paidDays, getLateHistoryForEmp } from '../utils/attendanceHelpers';
+import { parseTimeToMinutes, isLateApproved, calcSummary, paidDays, getLateHistoryForEmp, calculateCLBalanceFromLedger } from '../utils/attendanceHelpers';
 
 // ─── Toast ──────────────────────────────────────────────────────────
 function Toast({ toasts }) {
@@ -518,15 +518,11 @@ export default function PayrollPage() {
     const localBalances = {};
     empList.forEach(emp => {
       const empLedger = ledgerMap.get(emp.id?.toString()) || [];
-
-      let totalClCredits = empLedger
-        .filter(row =>
-          row.leave_type === 'CL' &&
-          (row.transaction_type === 'CREDIT' || (row.transaction_type === 'ADJUSTMENT' && row.earned > 0)) &&
-          row.ledger_date >= fyStartDateStr &&
-          row.ledger_date <= targetMonthEndStr
-        )
-        .reduce((sum, row) => sum + Number(row.earned || 0), 0);
+      let { totalCredits: totalClCredits, totalDebits: totalClDebits } = calculateCLBalanceFromLedger(
+        empLedger,
+        yVal,
+        monthNum
+      );
 
       if (totalClCredits === 0) {
         let mCount = 0;
@@ -544,15 +540,6 @@ export default function PayrollPage() {
         }
         totalClCredits = Math.min(12, mCount);
       }
-
-      const totalClDebits = empLedger
-        .filter(row =>
-          row.leave_type === 'CL' &&
-          (row.transaction_type === 'DEBIT' || (row.transaction_type === 'ADJUSTMENT' && row.used > 0)) &&
-          row.ledger_date >= fyStartDateStr &&
-          row.ledger_date <= targetMonthEndStr
-        )
-        .reduce((sum, row) => sum + Number(row.used || 0), 0);
 
       localBalances[emp.id] = {
         earnedCL: totalClCredits,
@@ -588,10 +575,17 @@ export default function PayrollPage() {
       } else {
         empStatusArray.fill('A');
         const empLedger = ledgerMap.get(emp.id?.toString()) || [];
-        const clDebitsPrior = empLedger
-          .filter(row => row.leave_type === 'CL' && (row.transaction_type === 'DEBIT' || row.used > 0) && row.ledger_date < targetMonthStartStr)
+        const currentMonthFinalizedRemark = `Casual Leave Taken - ${monthName} ${yVal}`;
+        const debitsExcludingCurrentMonthFinalization = empLedger
+          .filter(row =>
+            row.leave_type === 'CL' &&
+            (row.transaction_type === 'DEBIT' || (row.transaction_type === 'ADJUSTMENT' && Number(row.used || 0) > 0)) &&
+            row.ledger_date >= fyStartDateStr &&
+            row.ledger_date <= targetMonthEndStr &&
+            row.remarks !== currentMonthFinalizedRemark
+          )
           .reduce((sum, row) => sum + Number(row.used || 0), 0);
-        let runningCLBalance = (localBalances[emp.id]?.earnedCL ?? 0) - clDebitsPrior;
+        let runningCLBalance = Math.max(0, (localBalances[emp.id]?.earnedCL ?? 0) - debitsExcludingCurrentMonthFinalization);
 
         const doj = emp.joining_date ? new Date(emp.joining_date) : null;
         const dol = emp.leaving_date ? new Date(emp.leaving_date) : null;
@@ -619,9 +613,15 @@ export default function PayrollPage() {
             (emp.employee_name && manualOverrides[emp.employee_name]?.[dateStr]);
 
           if (manualOverride) {
-            status = manualOverride;
-            if (status === 'CL') {
-              runningCLBalance--;
+            if (manualOverride === 'CL') {
+              if (runningCLBalance >= 1) {
+                status = 'CL';
+                runningCLBalance--;
+              } else {
+                status = 'LWP';
+              }
+            } else {
+              status = manualOverride;
             }
           } else {
             const holidayMatch = holidayMap.get(dateStr);

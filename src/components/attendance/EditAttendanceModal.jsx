@@ -155,7 +155,8 @@ export default function EditAttendanceModal({
                 const newStatus = document.getElementById("newStatusSelect")?.value ||
                   (editModalData.currentStatus === "P" ? "A" : "P");
 
-                await updateAttendanceStatus(editModalData.employee, editModalData.date, newStatus);
+                const saved = await updateAttendanceStatus(editModalData.employee, editModalData.date, newStatus);
+                if (saved === false) return;
                 setShowEditModal(false);
                 setEditModalData({ employee: null, date: null, currentStatus: null, dayIndex: null });
               }}

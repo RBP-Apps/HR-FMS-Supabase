@@ -4,7 +4,8 @@ import {
   calcSummary,
   paidDays,
   getMonthNumber,
-  parseTimeToMinutes
+  parseTimeToMinutes,
+  calculateCLBalanceFromLedger
 } from "../utils/attendanceHelpers";
 
 export default function useAttendanceData() {
@@ -733,25 +734,23 @@ export default function useAttendanceData() {
     const fyStartYear = selectedMonthNum >= 4 ? parseInt(yearVal) : parseInt(yearVal) - 1;
     const fyStartDateStr = `${fyStartYear}-04-01`;
     const targetMonthEndStr = `${yearVal}-${String(selectedMonthNum).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+    const currentMonthFinalizedRemark = `Casual Leave Taken - ${monthName} ${yearVal}`;
 
     employeesList.forEach(emp => {
       const empLedger = ledgerMap.get(emp.id?.toString()) || [];
+      const { totalCredits: totalClCredits, totalDebits: totalClDebits } = calculateCLBalanceFromLedger(
+        empLedger,
+        yearVal,
+        selectedMonthNum
+      );
 
-      const totalClCredits = empLedger
+      const nonCurrentMonthFinalizedDebits = empLedger
         .filter(row =>
           row.leave_type === "CL" &&
-          (row.transaction_type === "CREDIT" || (row.transaction_type === "ADJUSTMENT" && row.earned > 0)) &&
+          (row.transaction_type === "DEBIT" || (row.transaction_type === "ADJUSTMENT" && Number(row.used || 0) > 0)) &&
           row.ledger_date >= fyStartDateStr &&
-          row.ledger_date <= targetMonthEndStr
-        )
-        .reduce((sum, row) => sum + Number(row.earned || 0), 0);
-
-      const totalClDebits = empLedger
-        .filter(row =>
-          row.leave_type === "CL" &&
-          (row.transaction_type === "DEBIT" || (row.transaction_type === "ADJUSTMENT" && row.used > 0)) &&
-          row.ledger_date >= fyStartDateStr &&
-          row.ledger_date <= targetMonthEndStr
+          row.ledger_date <= targetMonthEndStr &&
+          row.remarks !== currentMonthFinalizedRemark
         )
         .reduce((sum, row) => sum + Number(row.used || 0), 0);
 
@@ -759,6 +758,7 @@ export default function useAttendanceData() {
         earnedCL: totalClCredits,
         usedCL: totalClDebits,
         ledgerDebits: totalClDebits,
+        nonFinalizedMonthDebits: nonCurrentMonthFinalizedDebits,
         remainingCL: Math.max(0, totalClCredits - totalClDebits),
         lwpCount: 0
       };
@@ -770,13 +770,10 @@ export default function useAttendanceData() {
       const empStatusArray = new Array(daysInMonth).fill("A");
       const empDetailsArray = [];
 
-      const empLedger = ledgerMap.get(emp.id?.toString()) || [];
-      const targetMonthStartStr = `${yearVal}-${String(monthIndex + 1).padStart(2, "0")}-01`;
-
-      const clDebitsPrior = empLedger
-        .filter(row => row.leave_type === "CL" && (row.transaction_type === "DEBIT" || row.used > 0) && row.ledger_date < targetMonthStartStr)
-        .reduce((sum, row) => sum + Number(row.used || 0), 0);
-      let runningCLBalance = localBalances[emp.id].earnedCL - clDebitsPrior;
+      let runningCLBalance = Math.max(
+        0,
+        localBalances[emp.id].earnedCL - (localBalances[emp.id].nonFinalizedMonthDebits ?? localBalances[emp.id].ledgerDebits ?? 0)
+      );
 
       let lateCount = 0;
       let lwpCount = 0;
@@ -821,15 +818,24 @@ export default function useAttendanceData() {
           (emp.name && currentOverrides[emp.name]?.[dateStr]);
 
         if (manualOverride) {
-          status = manualOverride;
-          remarks = "Manual Override";
-          source = "manual";
-
-          if (status === "CL") {
-            runningCLBalance--;
-          } else if (status === "LWP") {
-            lwpCount++;
+          if (manualOverride === "CL") {
+            if (runningCLBalance >= 1) {
+              status = "CL";
+              runningCLBalance--;
+              remarks = "Manual Override";
+            } else {
+              status = "LWP";
+              lwpCount++;
+              remarks = "CL converted to LWP (Insufficient Balance)";
+            }
+          } else {
+            status = manualOverride;
+            remarks = "Manual Override";
+            if (status === "LWP") {
+              lwpCount++;
+            }
           }
+          source = "manual";
         } else {
           const holidayMatch = holidayMap.get(dateStr);
 
@@ -928,7 +934,7 @@ export default function useAttendanceData() {
       if (localBalances[emp.id]) {
         localBalances[emp.id].lwpCount = lwpCount;
         localBalances[emp.id].monthCL = monthCL;
-        const baseLedgerDebits = localBalances[emp.id].ledgerDebits ?? 0;
+        const baseLedgerDebits = localBalances[emp.id].nonFinalizedMonthDebits ?? localBalances[emp.id].ledgerDebits ?? 0;
         if (!isFinalized) {
           localBalances[emp.id].usedCL = baseLedgerDebits + monthCL;
           localBalances[emp.id].remainingCL = Math.max(0, localBalances[emp.id].earnedCL - localBalances[emp.id].usedCL);
@@ -944,7 +950,7 @@ export default function useAttendanceData() {
   const applyLeave = async () => {
     if (!selectedLeaveEmp || leaveDays <= 0) return;
 
-    const remainingCL = leaveBalances[selectedLeaveEmp.id]?.remainingCL || MAX_CL_DAYS;
+    const remainingCL = leaveBalances[selectedLeaveEmp.id]?.remainingCL ?? 0;
 
     if (leaveType === "CL" && leaveDays > remainingCL) {
       alert(`Insufficient CL balance! Available: ${remainingCL} days`);
@@ -1053,15 +1059,50 @@ export default function useAttendanceData() {
   };
 
   const updateAttendanceStatus = async (employee, date, newStatus) => {
-    const [yearVal, monthName, dayVal] = date.split("-");
-    if (isFutureDate(yearVal, monthName, parseInt(dayVal))) {
+    const [yearVal, monthNumStr, dayVal] = date.split("-");
+    const monthsList = [
+      "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December"
+    ];
+    const parsedMonthIdx = parseInt(monthNumStr, 10) - 1;
+    const dateMonthName = monthsList[parsedMonthIdx] || selectedMonth;
+    if (isFutureDate(yearVal, dateMonthName, parseInt(dayVal, 10))) {
       alert("Cannot edit future dates!");
-      return;
+      return false;
     }
 
     if (!editRemark.trim()) {
       alert("Remark is mandatory when editing attendance!");
-      return;
+      return false;
+    }
+
+    const dayNum = parseInt(dayVal, 10);
+    const currentMonthIdx = getMonthNumber(selectedMonth);
+    const isSelectedMonth = parseInt(yearVal, 10) === parseInt(selectedYear, 10) && parsedMonthIdx === currentMonthIdx;
+    let prevStatus = null;
+    if (isSelectedMonth && !isNaN(dayNum)) {
+      const currentArr = generateMonthlyAttendance(employee, selectedYear, selectedMonth);
+      prevStatus = currentArr[dayNum - 1] || null;
+    }
+
+    if (newStatus === "CL" && prevStatus !== "CL") {
+      const empLedgerRows = leaveLedger.filter(r => String(r.employee_id) === String(employee.id));
+      const { totalCredits, remainingCL: ledgerRemaining } = calculateCLBalanceFromLedger(
+        empLedgerRows,
+        yearVal,
+        parsedMonthIdx + 1
+      );
+      const currentDraftMonthCL = (!isFinalized && isSelectedMonth)
+        ? (processedDraft[employee.id] || []).filter(s => s === "CL").length
+        : 0;
+      const availableCL = isSelectedMonth && leaveBalances[employee.id]
+        ? Number(leaveBalances[employee.id].remainingCL ?? 0)
+        : Math.max(0, ledgerRemaining - currentDraftMonthCL);
+
+      if (availableCL < 1) {
+        alert(`Insufficient CL balance for ${employee.name}! Available CL: ${availableCL} (Credits: ${totalCredits}). Please mark LWP or another status instead.`);
+        return false;
+      }
     }
 
     try {
@@ -1103,6 +1144,41 @@ export default function useAttendanceData() {
           .update({ status: newStatus, remarks: editRemark })
           .eq("employee_id", employee.id)
           .eq("attendance_date", date);
+
+        // Sync leave_ledger when finalized attendance changes between CL and another status
+        if (prevStatus === "CL" && newStatus !== "CL") {
+          const { data: matchingDebits } = await supabase
+            .from("leave_ledger")
+            .select("*")
+            .eq("employee_id", employee.id)
+            .eq("ledger_date", date)
+            .eq("leave_type", "CL")
+            .eq("transaction_type", "DEBIT");
+
+          if (matchingDebits && matchingDebits.length > 0) {
+            const targetRow =
+              matchingDebits.find(r => (r.remarks || "").startsWith("Casual Leave Taken")) ||
+              matchingDebits[0];
+            if (Number(targetRow.used || 0) <= 1) {
+              await supabase.from("leave_ledger").delete().eq("id", targetRow.id);
+            } else {
+              await supabase
+                .from("leave_ledger")
+                .update({ used: Number(targetRow.used) - 1 })
+                .eq("id", targetRow.id);
+            }
+          }
+        } else if (prevStatus !== "CL" && newStatus === "CL") {
+          await supabase.from("leave_ledger").insert({
+            employee_id: employee.id,
+            ledger_date: date,
+            leave_type: "CL",
+            transaction_type: "DEBIT",
+            earned: 0,
+            used: 1,
+            remarks: `Casual Leave Taken - ${dateMonthName} ${yearVal}`
+          });
+        }
       }
 
       setManualOverrides(prev => {
@@ -1129,9 +1205,11 @@ export default function useAttendanceData() {
       setEditRemark("");
       setEditFile(null);
       setEditFilePreview(null);
+      return true;
     } catch (err) {
       console.error("Error updating attendance:", err);
       alert("Failed to update attendance");
+      return false;
     }
   };
 
@@ -1182,6 +1260,50 @@ export default function useAttendanceData() {
       const dd = String(curr.getDate()).padStart(2, "0");
       dates.push(`${yyyy}-${mm}-${dd}`);
       curr.setDate(curr.getDate() + 1);
+    }
+
+    if (bulkAction.status === "CL") {
+      const selectedMonthNum = getMonthNumber(selectedMonth) + 1;
+      const selectedYearNum = parseInt(selectedYear, 10);
+      const refDateParts = dates[dates.length - 1].split("-");
+      const refYear = parseInt(refDateParts[0], 10);
+      const refMonth = parseInt(refDateParts[1], 10);
+
+      const insufficientList = [];
+      targetEmps.forEach(emp => {
+        let neededDays = 0;
+        const currentArr = (refYear === selectedYearNum && refMonth === selectedMonthNum)
+          ? generateMonthlyAttendance(emp, selectedYear, selectedMonth)
+          : null;
+
+        dates.forEach(dateStr => {
+          const [yStr, mStr, dStr] = dateStr.split("-");
+          const dIdx = parseInt(dStr, 10) - 1;
+          const isCurrentSelMonth = parseInt(yStr, 10) === selectedYearNum && parseInt(mStr, 10) === selectedMonthNum;
+          if (!isCurrentSelMonth || !currentArr || currentArr[dIdx] !== "CL") {
+            neededDays++;
+          }
+        });
+
+        if (neededDays > 0) {
+          const empLedgerRows = leaveLedger.filter(r => String(r.employee_id) === String(emp.id));
+          const { remainingCL: ledgerRemaining } = calculateCLBalanceFromLedger(empLedgerRows, refYear, refMonth);
+          const availableCL = (refYear === selectedYearNum && refMonth === selectedMonthNum && leaveBalances[emp.id])
+            ? Number(leaveBalances[emp.id].remainingCL ?? 0)
+            : ledgerRemaining;
+
+          if (neededDays > availableCL) {
+            insufficientList.push(`${emp.name} (${emp.code}): needs ${neededDays}, available ${availableCL}`);
+          }
+        }
+      });
+
+      if (insufficientList.length > 0) {
+        alert(
+          `Insufficient CL balance for bulk update:\n${insufficientList.slice(0, 5).join("\n")}${insufficientList.length > 5 ? `\n...and ${insufficientList.length - 5} more` : ""}\n\nPlease mark LWP instead or reduce dates.`
+        );
+        return;
+      }
     }
 
     try {
@@ -1435,6 +1557,21 @@ export default function useAttendanceData() {
       const monthNum = getMonthNumber(adjustForm.month) + 1;
       const yearVal = parseInt(adjustForm.year);
       const ledgerDateStr = `${yearVal}-${String(monthNum).padStart(2, "0")}-01`;
+
+      if (!isCredit && adjustForm.leave_type === "CL") {
+        const empLedgerRows = leaveLedger.filter(r => String(r.employee_id) === String(adjustForm.employee_id));
+        const { remainingCL: ledgerRemaining } = calculateCLBalanceFromLedger(empLedgerRows, yearVal, monthNum);
+        const isCurrentSelectedPeriod = yearVal === parseInt(selectedYear, 10) && monthNum === (getMonthNumber(selectedMonth) + 1);
+        const currentDraftMonthCL = (!isFinalized && isCurrentSelectedPeriod)
+          ? (leaveBalances[adjustForm.employee_id]?.monthCL || 0)
+          : 0;
+        const availableCL = Math.max(0, ledgerRemaining - currentDraftMonthCL);
+
+        if (Number(adjustForm.amount) > availableCL) {
+          alert(`Insufficient CL balance! Available CL up to ${adjustForm.month} ${adjustForm.year}: ${availableCL}. Cannot debit ${adjustForm.amount} CL.`);
+          return;
+        }
+      }
 
       const { error: err } = await supabase
         .from("leave_ledger")

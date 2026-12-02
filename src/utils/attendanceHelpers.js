@@ -27,6 +27,46 @@ export const getMonthNumber = (monthName) => {
   return months.indexOf(monthName);
 };
 
+export function getFinancialYearBounds(yearVal, monthNum) {
+  const y = parseInt(yearVal, 10);
+  const m = parseInt(monthNum, 10);
+  const fyStartYear = m >= 4 ? y : y - 1;
+  const daysInMonth = new Date(y, m, 0).getDate();
+  return {
+    fyStartDateStr: `${fyStartYear}-04-01`,
+    targetMonthStartStr: `${y}-${String(m).padStart(2, "0")}-01`,
+    targetMonthEndStr: `${y}-${String(m).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`,
+    daysInMonth
+  };
+}
+
+export function calculateCLBalanceFromLedger(empLedger = [], yearVal, monthNum, excludeRowId = null) {
+  const { fyStartDateStr, targetMonthEndStr } = getFinancialYearBounds(yearVal, monthNum);
+
+  const validRows = (empLedger || []).filter(row => {
+    if (!row || row.leave_type !== "CL") return false;
+    if (excludeRowId !== null && String(row.id) === String(excludeRowId)) return false;
+    const d = (row.ledger_date || "").split("T")[0];
+    return d >= fyStartDateStr && d <= targetMonthEndStr;
+  });
+
+  const totalCredits = validRows
+    .filter(row => row.transaction_type === "CREDIT" || (row.transaction_type === "ADJUSTMENT" && Number(row.earned || 0) > 0))
+    .reduce((sum, row) => sum + Number(row.earned || 0), 0);
+
+  const totalDebits = validRows
+    .filter(row => row.transaction_type === "DEBIT" || (row.transaction_type === "ADJUSTMENT" && Number(row.used || 0) > 0))
+    .reduce((sum, row) => sum + Number(row.used || 0), 0);
+
+  return {
+    totalCredits,
+    totalDebits,
+    remainingCL: Math.max(0, totalCredits - totalDebits),
+    fyStartDateStr,
+    targetMonthEndStr
+  };
+}
+
 export const parseTimeToMinutes = (timeStr) => {
   if (!timeStr) return null;
   timeStr = timeStr.trim().toUpperCase();
