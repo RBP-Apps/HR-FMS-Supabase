@@ -158,6 +158,11 @@ export default function HRMSAttendanceDashboard() {
                   biometricAttendance={biometricAttendance}
                   fieldAttendance={fieldAttendance}
                   lateApprovals={lateApprovals}
+                  leaveBalances={leaveBalances}
+                  isFinalized={isFinalized}
+                  daysOfWeek={daysOfWeek}
+                  currentPage={currentPage}
+                  ROWS_PER_PAGE={ROWS_PER_PAGE}
                 />
 
                 <AttendancePDF
